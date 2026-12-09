@@ -1,0 +1,6 @@
+{
+  "name": "KaizenSheet — Pembuat Kaizen One Sheet",
+  "description": "Aplikasi web responsif untuk membuat, menyunting, menyimpan lokal, mencetak, serta mengekspor Kaizen One Sheet ke format Excel (.xlsx) dan PDF siap cetak.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
