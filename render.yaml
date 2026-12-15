@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: kaizensheet
+    runtime: node
+    plan: free
+    buildCommand: npm install --no-audit --no-fund --legacy-peer-deps && npm run build
+    startCommand: NODE_ENV=production node server.ts
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: GEMINI_API_KEY
+        sync: false

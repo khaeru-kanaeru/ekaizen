@@ -8,6 +8,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { IdeaClassification, KaizenSheetData } from '../types/kaizen';
+import { getApiUrl, STATIC_HOST_AI_ERROR } from '../utils/api';
 
 interface GeneratedDraftPayload {
   title: string;
@@ -64,7 +65,7 @@ export const KaizenAutoGeneratorCard: React.FC<KaizenAutoGeneratorCardProps> = (
 
     setIsGenerating(true);
     try {
-      const res = await fetch('/api/generate-kaizen-draft', {
+      const res = await fetch(getApiUrl('/api/generate-kaizen-draft'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -72,6 +73,10 @@ export const KaizenAutoGeneratorCard: React.FC<KaizenAutoGeneratorCardProps> = (
           improvementIdea: improvementText,
         }),
       });
+
+      if (res.status === 405) {
+        throw new Error(STATIC_HOST_AI_ERROR);
+      }
 
       const payload = (await res.json().catch(() => ({}))) as {
         draft?: GeneratedDraftPayload;

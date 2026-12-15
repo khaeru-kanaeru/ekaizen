@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Loader2, Sparkles, Undo2 } from 'lucide-react';
+import { getApiUrl, STATIC_HOST_AI_ERROR } from '../utils/api';
 
 export type EnhanceFieldType =
   | 'title'
@@ -45,7 +46,7 @@ export const EnhanceTextButton: React.FC<EnhanceTextButtonProps> = ({
 
     setIsLoading(true);
     try {
-      const res = await fetch('/api/enhance-paragraph', {
+      const res = await fetch(getApiUrl('/api/enhance-paragraph'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -55,6 +56,10 @@ export const EnhanceTextButton: React.FC<EnhanceTextButtonProps> = ({
           mode,
         }),
       });
+
+      if (res.status === 405) {
+        throw new Error(STATIC_HOST_AI_ERROR);
+      }
 
       const payload = (await res.json().catch(() => ({}))) as {
         enhanced?: string;
