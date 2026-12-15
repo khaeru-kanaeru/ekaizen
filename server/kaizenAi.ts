@@ -51,7 +51,7 @@ const FIELD_GUIDANCE: Record<EnhanceFieldType, string> = {
   beforeDescription:
     'Perbaiki menjadi poin-poin deskripsi kondisi BEFORE yang runtut, jelas, profesional, dan padat untuk lembar Kaizen / Suggestion System manufaktur. Gunakan awalan tanda hubung "- " per poin. Pertahankan semua angka, ukuran, satuan, dan fakta asli pengguna tanpa mengarang data baru.',
   afterDescription:
-    'Perbaiki menjadi poin-poin deskripsi perbaikan AFTER yang jelas, terstruktur, dan profesional untuk lembar Kaizen / Suggestion System. Gunakan awalan "- " per poin. Jika ada baris "Request Material" atau "Note:", pertahankan di bagian bawah dengan format persis "Note: ...". Jangan mengarang angka baru.',
+    'Perbaiki menjadi poin-poin deskripsi perbaikan AFTER yang jelas, terstruktur, dan profesional untuk lembar Kaizen / Suggestion System. Gunakan awalan tanda hubung "- " per poin. Jika ada baris "Request Material" atau "Note:", pertahankan di bagian bawah dengan format persis "Note: ...". Jangan mengarang angka baru.',
   benchmarkQuantitative:
     'Rapikan data kuantitatif awal (BENCHMARK DATA - QUANTITATIVE) agar mudah dibaca dengan struktur poin "- " dan langkah perhitungan "= " yang konsisten. Pertahankan seluruh angka dan hasil perhitungan pengguna secara akurat.',
   benchmarkQualitative:
@@ -77,6 +77,56 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+function isTransientOverload(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded')
+  );
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function generateWithResilience(
+  ai: GoogleGenAI,
+  contents: string,
+  baseConfig: Record<string, unknown>,
+  primaryThinkingLevel: ThinkingLevel
+) {
+  const attempts: Array<{ model: string; useThinking: boolean; delayMs: number }> = [
+    { model: 'gemini-4-hydrogen', useThinking: true, delayMs: 0 },
+    { model: 'gemini-4-hydrogen', useThinking: true, delayMs: 600 },
+    { model: 'gemini-3.5-flash-lite', useThinking: false, delayMs: 250 },
+  ];
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await sleep(attempt.delayMs);
+    }
+    try {
+      const config = attempt.useThinking
+        ? { ...baseConfig, thinkingConfig: { thinkingLevel: primaryThinkingLevel } }
+        : { ...baseConfig };
+      return await ai.models.generateContent({
+        model: attempt.model,
+        contents,
+        config,
+      });
+    } catch (err) {
+      lastError = err;
+      if (!isTransientOverload(err)) {
+        throw err;
+      }
+    }
+  }
+  throw lastError;
+}
+
 export function resolveCorsOrigin(requestOrigin?: string): string | null {
   const configured = (process.env.ALLOWED_ORIGINS ?? '')
     .split(',')
@@ -97,15 +147,29 @@ export function resolveHttpStatus(err: unknown): { status: number; message: stri
   if (err instanceof ApiValidationError) {
     return { status: err.status, message: err.message };
   }
-  const message =
+  const rawMessage =
     err instanceof Error ? err.message : 'Terjadi kesalahan saat memproses permintaan AI.';
-  const status =
-    message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')
-      ? 403
-      : message.includes('RESOURCE_EXHAUSTED')
-      ? 429
-      : 500;
-  return { status, message };
+
+  if (isTransientOverload(err)) {
+    return {
+      status: 503,
+      message:
+        'Server AI Gemini sedang sangat sibuk (503). Tunggu beberapa detik lalu coba klik lagi.',
+    };
+  }
+  if (rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')) {
+    return {
+      status: 403,
+      message: 'API key Gemini tidak valid atau tidak memiliki izin. Periksa GEMINI_API_KEY di server.',
+    };
+  }
+  if (rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')) {
+    return {
+      status: 429,
+      message: 'Kuota permintaan API Gemini sedang mencapai batas sementara. Coba lagi sebentar lagi.',
+    };
+  }
+  return { status: 500, message: rawMessage };
 }
 
 export async function enhanceParagraph(input: EnhanceParagraphInput): Promise<string> {
@@ -128,17 +192,18 @@ export async function enhanceParagraph(input: EnhanceParagraphInput): Promise<st
       : 'Tingkatkan tata bahasa, kejelasan, dan struktur kalimat agar profesional, rapi, dan siap dinilai manajemen/juri Kaizen.';
 
   const ai = getGeminiClient();
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: [
-      input.contextTitle ? `Judul Kaizen: ${input.contextTitle}` : '',
-      `Bagian formulir: ${safeField}`,
-      `Teks asli pengguna:\n"""\n${rawText}\n"""`,
-    ]
-      .filter(Boolean)
-      .join('\n\n'),
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+  const contents = [
+    input.contextTitle ? `Judul Kaizen: ${input.contextTitle}` : '',
+    `Bagian formulir: ${safeField}`,
+    `Teks asli pengguna:\n"""\n${rawText}\n"""`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const response = await generateWithResilience(
+    ai,
+    contents,
+    {
       systemInstruction: [
         'Anda adalah editor profesional Kaizen / Suggestion System di industri manufaktur Indonesia.',
         FIELD_GUIDANCE[safeField],
@@ -146,7 +211,8 @@ export async function enhanceParagraph(input: EnhanceParagraphInput): Promise<st
         'Aturan wajib: Balas HANYA dengan teks hasil perbaikan dalam bahasa Indonesia yang natural dan profesional. Jangan tambahkan pembukaan, penutup, markdown bold (**), atau penjelasan tambahan.',
       ].join(' '),
     },
-  });
+    ThinkingLevel.LOW
+  );
 
   const enhanced = (response.text ?? '').trim();
   if (!enhanced) {
@@ -179,11 +245,10 @@ export async function generateKaizenDraft(
     .filter(Boolean)
     .join('\n\n');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: userPrompt,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+  const response = await generateWithResilience(
+    ai,
+    userPrompt,
+    {
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -253,7 +318,8 @@ export async function generateKaizenDraft(
         'Pastikan perhitungan di Benchmark Quantitative dan Benefit Quantitative konsisten satu sama lain dan berdasarkan fakta pengguna.',
       ].join(' '),
     },
-  });
+    ThinkingLevel.LOW
+  );
 
   const rawJson = (response.text ?? '').trim();
   if (!rawJson) {

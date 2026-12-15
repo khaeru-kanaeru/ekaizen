@@ -28,6 +28,47 @@ function resolveCorsOrigin(requestOrigin) {
   return '*';
 }
 
+function isTransientOverload(err) {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded')
+  );
+}
+
+async function generateWithResilience(ai, contents, baseConfig) {
+  const attempts = [
+    { model: 'gemini-4-hydrogen', useThinking: true, delayMs: 0 },
+    { model: 'gemini-4-hydrogen', useThinking: true, delayMs: 600 },
+    { model: 'gemini-3.5-flash-lite', useThinking: false, delayMs: 250 },
+  ];
+
+  let lastError;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
+    }
+    try {
+      const config = attempt.useThinking
+        ? { ...baseConfig, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+        : { ...baseConfig };
+      return await ai.models.generateContent({
+        model: attempt.model,
+        contents,
+        config,
+      });
+    } catch (err) {
+      lastError = err;
+      if (!isTransientOverload(err)) {
+        throw err;
+      }
+    }
+  }
+  throw lastError;
+}
+
 async function readJsonBody(req) {
   if (req.body && typeof req.body === 'object') {
     return req.body;
@@ -110,24 +151,21 @@ export default async function handler(req, res) {
       },
     });
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: [
-        body.contextTitle ? `Judul Kaizen: ${body.contextTitle}` : '',
-        `Bagian formulir: ${safeField}`,
-        `Teks asli pengguna:\n"""\n${rawText}\n"""`,
-      ]
-        .filter(Boolean)
-        .join('\n\n'),
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        systemInstruction: [
-          'Anda adalah editor profesional Kaizen / Suggestion System di industri manufaktur Indonesia.',
-          FIELD_GUIDANCE[safeField],
-          styleInstruction,
-          'Aturan wajib: Balas HANYA dengan teks hasil perbaikan dalam bahasa Indonesia yang natural dan profesional. Jangan tambahkan pembukaan, penutup, markdown bold (**), atau penjelasan tambahan.',
-        ].join(' '),
-      },
+    const contents = [
+      body.contextTitle ? `Judul Kaizen: ${body.contextTitle}` : '',
+      `Bagian formulir: ${safeField}`,
+      `Teks asli pengguna:\n"""\n${rawText}\n"""`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const response = await generateWithResilience(ai, contents, {
+      systemInstruction: [
+        'Anda adalah editor profesional Kaizen / Suggestion System di industri manufaktur Indonesia.',
+        FIELD_GUIDANCE[safeField],
+        styleInstruction,
+        'Aturan wajib: Balas HANYA dengan teks hasil perbaikan dalam bahasa Indonesia yang natural dan profesional. Jangan tambahkan pembukaan, penutup, markdown bold (**), atau penjelasan tambahan.',
+      ].join(' '),
     });
 
     const enhanced = (response.text ?? '').trim();
@@ -138,14 +176,27 @@ export default async function handler(req, res) {
 
     sendJson(res, 200, { enhanced });
   } catch (err) {
-    const message =
+    const rawMessage =
       err instanceof Error ? err.message : 'Terjadi kesalahan saat memproses Enhance Paragraf.';
+    if (isTransientOverload(err)) {
+      sendJson(res, 503, {
+        error:
+          'Server AI Gemini sedang sangat sibuk (503). Tunggu beberapa detik lalu coba klik lagi.',
+      });
+      return;
+    }
     const status =
-      message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')
+      rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')
         ? 403
-        : message.includes('RESOURCE_EXHAUSTED')
+        : rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')
         ? 429
         : 500;
+    const message =
+      status === 403
+        ? 'API key Gemini tidak valid atau tidak memiliki izin. Periksa GEMINI_API_KEY di server.'
+        : status === 429
+        ? 'Kuota permintaan API Gemini sedang mencapai batas sementara. Coba lagi sebentar lagi.'
+        : rawMessage;
     sendJson(res, status, { error: message });
   }
 }
