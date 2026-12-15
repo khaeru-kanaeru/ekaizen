@@ -1,27 +1,6 @@
-import type { IncomingMessage, ServerResponse } from 'http';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
-type EnhanceFieldType =
-  | 'title'
-  | 'beforeDescription'
-  | 'afterDescription'
-  | 'benchmarkQuantitative'
-  | 'benchmarkQualitative'
-  | 'benefitQuantitative'
-  | 'benefitQualitative';
-
-interface EnhanceParagraphInput {
-  text?: string;
-  field?: EnhanceFieldType;
-  contextTitle?: string;
-  mode?: 'polish' | 'concise' | 'detailed';
-}
-
-type ServerlessRequest = IncomingMessage & {
-  body?: unknown;
-};
-
-const FIELD_GUIDANCE: Record<EnhanceFieldType, string> = {
+const FIELD_GUIDANCE = {
   title:
     'Rapikan menjadi judul Kaizen / Suggestion System yang ringkas, jelas, profesional, dan langsung menggambarkan tujuan perbaikan (boleh 1-2 baris, bahasa Indonesia industri manufaktur). Jangan beri tanda kutip.',
   beforeDescription:
@@ -38,7 +17,7 @@ const FIELD_GUIDANCE: Record<EnhanceFieldType, string> = {
     'Perbaiki uraian manfaat kualitatif (BENEFIT - QUALITATIVE) menjadi poin-poin profesional yang ringkas, meyakinkan, dan sesuai standar Kaizen / Lean Manufacturing. Gunakan awalan "- " per poin.',
 };
 
-function resolveCorsOrigin(requestOrigin?: string): string | null {
+function resolveCorsOrigin(requestOrigin) {
   const configured = (process.env.ALLOWED_ORIGINS ?? '')
     .split(',')
     .map((item) => item.trim())
@@ -49,33 +28,30 @@ function resolveCorsOrigin(requestOrigin?: string): string | null {
   return '*';
 }
 
-async function readJsonBody(req: ServerlessRequest): Promise<Record<string, unknown>> {
+async function readJsonBody(req) {
   if (req.body && typeof req.body === 'object') {
-    return req.body as Record<string, unknown>;
+    return req.body;
   }
   if (typeof req.body === 'string' && req.body.trim()) {
-    return JSON.parse(req.body) as Record<string, unknown>;
+    return JSON.parse(req.body);
   }
-  const chunks: Buffer[] = [];
+  const chunks = [];
   for await (const chunk of req) {
     chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  return raw ? JSON.parse(raw) : {};
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+function sendJson(res, status, payload) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(payload));
 }
 
-export default async function handler(
-  req: ServerlessRequest,
-  res: ServerResponse
-): Promise<void> {
+export default async function handler(req, res) {
   const originHeader =
-    typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    typeof req.headers?.origin === 'string' ? req.headers.origin : undefined;
   const corsOrigin = resolveCorsOrigin(originHeader);
   if (corsOrigin) {
     res.setHeader('Access-Control-Allow-Origin', corsOrigin);
@@ -98,7 +74,7 @@ export default async function handler(
   }
 
   try {
-    const body = (await readJsonBody(req)) as EnhanceParagraphInput;
+    const body = await readJsonBody(req);
     const rawText = typeof body.text === 'string' ? body.text.trim() : '';
     if (!rawText) {
       sendJson(res, 400, {
@@ -113,8 +89,10 @@ export default async function handler(
       return;
     }
 
-    const safeField: EnhanceFieldType =
-      body.field && body.field in FIELD_GUIDANCE ? body.field : 'beforeDescription';
+    const safeField =
+      typeof body.field === 'string' && body.field in FIELD_GUIDANCE
+        ? body.field
+        : 'beforeDescription';
 
     const styleInstruction =
       body.mode === 'concise'
@@ -159,7 +137,7 @@ export default async function handler(
     }
 
     sendJson(res, 200, { enhanced });
-  } catch (err: unknown) {
+  } catch (err) {
     const message =
       err instanceof Error ? err.message : 'Terjadi kesalahan saat memproses Enhance Paragraf.';
     const status =

@@ -1,16 +1,6 @@
-import type { IncomingMessage, ServerResponse } from 'http';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
-interface GenerateKaizenDraftInput {
-  problemDescription?: string;
-  improvementIdea?: string;
-}
-
-type ServerlessRequest = IncomingMessage & {
-  body?: unknown;
-};
-
-function resolveCorsOrigin(requestOrigin?: string): string | null {
+function resolveCorsOrigin(requestOrigin) {
   const configured = (process.env.ALLOWED_ORIGINS ?? '')
     .split(',')
     .map((item) => item.trim())
@@ -21,33 +11,30 @@ function resolveCorsOrigin(requestOrigin?: string): string | null {
   return '*';
 }
 
-async function readJsonBody(req: ServerlessRequest): Promise<Record<string, unknown>> {
+async function readJsonBody(req) {
   if (req.body && typeof req.body === 'object') {
-    return req.body as Record<string, unknown>;
+    return req.body;
   }
   if (typeof req.body === 'string' && req.body.trim()) {
-    return JSON.parse(req.body) as Record<string, unknown>;
+    return JSON.parse(req.body);
   }
-  const chunks: Buffer[] = [];
+  const chunks = [];
   for await (const chunk of req) {
     chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  return raw ? JSON.parse(raw) : {};
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+function sendJson(res, status, payload) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(payload));
 }
 
-export default async function handler(
-  req: ServerlessRequest,
-  res: ServerResponse
-): Promise<void> {
+export default async function handler(req, res) {
   const originHeader =
-    typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    typeof req.headers?.origin === 'string' ? req.headers.origin : undefined;
   const corsOrigin = resolveCorsOrigin(originHeader);
   if (corsOrigin) {
     res.setHeader('Access-Control-Allow-Origin', corsOrigin);
@@ -70,7 +57,7 @@ export default async function handler(
   }
 
   try {
-    const body = (await readJsonBody(req)) as GenerateKaizenDraftInput;
+    const body = await readJsonBody(req);
     const rawProblem =
       typeof body.problemDescription === 'string' ? body.problemDescription.trim() : '';
     const rawImprovement =
@@ -110,7 +97,7 @@ export default async function handler(
       model: 'gemini-4-hydrogen',
       contents: userPrompt,
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -188,21 +175,7 @@ export default async function handler(
       return;
     }
 
-    const parsed = JSON.parse(rawJson) as {
-      title?: string;
-      beforeDescription?: string;
-      afterDescription?: string;
-      benchmarkQuantitativeText?: string;
-      benchmarkQualitativeText?: string;
-      benefitQuantitativeText?: string;
-      benefitQualitativeText?: string;
-      classification?: {
-        quality?: boolean;
-        cost?: boolean;
-        delivery?: boolean;
-        safety?: boolean;
-      };
-    };
+    const parsed = JSON.parse(rawJson);
 
     sendJson(res, 200, {
       draft: {
@@ -221,7 +194,7 @@ export default async function handler(
         },
       },
     });
-  } catch (err: unknown) {
+  } catch (err) {
     const message =
       err instanceof Error ? err.message : 'Terjadi kesalahan saat membuat isi Kaizen otomatis.';
     const status =
